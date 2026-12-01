@@ -4,7 +4,6 @@ import { getAbortReason, throwIfAborted } from '../utils/abort.js'
 import { isUploadImageOversized } from '../utils/resizeUploadImage.js'
 import { uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
-import { recognizeFile } from './api/ocr.js'
 import type { FilePurpose } from './api/types.js'
 import { loadFile } from './chat/db.js'
 import type { FileAttachment } from './chat/types.js'
@@ -237,82 +236,6 @@ export const checkImageFileIds = async (files: FileAttachment[], signal: AbortSi
     checked.set(file.id, oversized ? null : file.serverId)
   }
   return checked
-}
-
-/** 图片 OCR 状态：识别中 / 成功拿到文字 / 失败（失败不阻塞发送） */
-export type OcrTask =
-  | { status: 'ocr' }
-  | { status: 'done'; text: string }
-  | { status: 'failed' }
-
-type OcrState = { tasks: Record<string, OcrTask> }
-
-export const useOcrTasks = create<OcrState>(() => ({ tasks: {} }))
-
-const setOcrTask = (id: string, task: OcrTask | null) =>
-  useOcrTasks.setState((state) => ({
-    tasks: task
-      ? { ...state.tasks, [id]: task }
-      : Object.fromEntries(Object.entries(state.tasks).filter(([key]) => key !== id)),
-  }))
-
-const OCR_TIMEOUT = 20_000
-const ocrPending = new Map<string, { controller: AbortController; cancelled: boolean }>()
-
-const notifyOcrFailure = () => {
-  for (const listener of noticeListeners) {
-    listener({ key: 'imageOcrFailedHint' })
-  }
-}
-
-/** 图片添加后自动 OCR，与上传并行；超时或失败只记录状态，不阻塞发送 */
-export const startOcr = (apiKey: string, id: string, file: File) => {
-  if (ocrPending.has(id)) {
-    return
-  }
-  const controller = new AbortController()
-  const entry = { controller, cancelled: false }
-  ocrPending.set(id, entry)
-  const timer = window.setTimeout(() => controller.abort(), OCR_TIMEOUT)
-  setOcrTask(id, { status: 'ocr' })
-  void recognizeFile(apiKey, file, 'rich_layout_recognition', controller.signal)
-    .then(({ text }) => {
-      if (entry.cancelled) {
-        return
-      }
-      if (text) {
-        setOcrTask(id, { status: 'done', text })
-      } else {
-        setOcrTask(id, { status: 'failed' })
-        notifyOcrFailure()
-      }
-    })
-    .catch(() => {
-      if (entry.cancelled) {
-        return
-      }
-      setOcrTask(id, { status: 'failed' })
-      notifyOcrFailure()
-    })
-    .finally(() => {
-      window.clearTimeout(timer)
-      ocrPending.delete(id)
-    })
-}
-
-export const cancelOcr = (id: string) => {
-  const entry = ocrPending.get(id)
-  if (entry) {
-    entry.cancelled = true
-    entry.controller.abort()
-    ocrPending.delete(id)
-  }
-  setOcrTask(id, null)
-}
-
-export const getOcrText = (id: string) => {
-  const task = useOcrTasks.getState().tasks[id]
-  return task?.status === 'done' ? task.text : undefined
 }
 
 /** 各扩展名对应的 MIME：部分系统（如 Windows）给不出 file.type，按扩展名补齐 */

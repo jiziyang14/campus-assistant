@@ -29,6 +29,7 @@ import {
   setAutoBackupMerge,
   setLocale,
   setLocation,
+  setOcr,
   setRealtimeVoice,
   setThemePreference,
   setTtsVoice,
@@ -118,6 +119,7 @@ const SettingsContent = ({
               <LocaleSetting />
               <TtsVoiceSetting />
               <RealtimeVoiceSetting />
+              <OcrSetting />
               <LocationSetting />
               <BalanceSetting />
             </>
@@ -525,6 +527,30 @@ const RealtimeVoiceSetting = () => {
             { value: 'off', label: t('settingsRealtimeVoiceOff') },
           ]}
           onChange={(value) => setRealtimeVoice(value === 'on')}
+        />
+      }
+    />
+  )
+}
+
+/** 图片文字识别：默认开启；关闭后模型不再收到 OCR 工具，只按图片本身理解 */
+const OcrSetting = () => {
+  const t = useTranslate()
+  const ocr = useSettings((state) => state.ocr)
+  return (
+    <SettingCell
+      label={t('settingsOcr')}
+      description={t('settingsOcrDescription')}
+      status={null}
+      action={
+        <Select
+          ariaLabel={t('settingsOcr')}
+          value={ocr ? 'on' : 'off'}
+          options={[
+            { value: 'on', label: t('settingsOcrOn') },
+            { value: 'off', label: t('settingsOcrOff') },
+          ]}
+          onChange={(value) => setOcr(value === 'on')}
         />
       }
     />

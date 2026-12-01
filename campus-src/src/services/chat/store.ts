@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type { ChatModel, CreateMessageRequest, ToolResultBlockParam } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -22,11 +22,14 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import { executeOcrTool, OCR_TOOL } from './ocrTool.js'
 import {
   applyEvent,
   canContinueReply,
+  getClientToolUses,
   getContextRounds,
   settleReply,
+  toContinuationAssistant,
   toRequestMessages,
 } from './reply.js'
 import {
@@ -52,6 +55,8 @@ const SAFETY_CHECK = { level: 'high' } as const
 const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
+/** 同一轮回答中，客户端工具（图片 OCR）最多续写几次，防止模型反复调用 */
+const MAX_TOOL_ROUNDS = 3
 
 /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
@@ -671,7 +676,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     id: createId(),
     role: 'user',
     content: text,
-    files: files.map(({ id, serverId, name, size, isImage, mimeType, ocrText }) => ({
+    files: files.map(({ id, serverId, name, size, isImage, mimeType }) => ({
       id,
       serverId,
       // 草稿附件已上传成功，每张图片都在上传前检查过长边，超限的已缩小。
@@ -680,7 +685,6 @@ export const sendMessage = (targetSessionId: string | null) => {
       size,
       isImage,
       mimeType,
-      ocrText,
     })),
     createdAt: now,
   }
@@ -1098,42 +1102,112 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
-            system: SYSTEM_PROMPT,
-            messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal
-        )
-        const blockIndexes = new Map<number, number>()
-        for await (const event of events) {
-          receivedContent ||= event.type === 'content_block_start'
-          if (
-            event.type === 'message_delta' &&
-            (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-            event.delta.title?.trim() &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
-          ) {
-            const title = event.delta.title.trim()
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
-          }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (document.visibilityState === 'hidden') {
-            flush()
-          } else {
-            frame ||= requestAnimationFrame(flush)
-          }
+        const apiKey = useSettings.getState().apiKey ?? ''
+        const ocrEnabled =
+          useSettings.getState().ocr && prepared.question.files.some((file) => file.isImage)
+        const tools = serverTools(initial.search ?? false)
+        if (ocrEnabled) {
+          tools.push(OCR_TOOL)
         }
-        reply = settleReply(reply, 'done', Date.now())
+        const toolCache = new Map<string, string>()
+        let conversation = messages
+        let roundStart = reply.blocks.length
+        for (let toolRound = 0; ; toolRound += 1) {
+          const events = streamMessage(
+            apiKey,
+            {
+              model: initial.model ?? MODEL,
+              system: SYSTEM_PROMPT,
+              messages: conversation,
+              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              safety_check: SAFETY_CHECK,
+              tools,
+              ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            },
+            controller.signal
+          )
+          const blockIndexes = new Map<number, number>()
+          for await (const event of events) {
+            receivedContent ||= event.type === 'content_block_start'
+            if (
+              event.type === 'message_delta' &&
+              (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
+              event.delta.title?.trim() &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              const title = event.delta.title.trim()
+              updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+              titleRequests.delete(controller)
+            }
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+            if (document.visibilityState === 'hidden') {
+              flush()
+            } else {
+              frame ||= requestAnimationFrame(flush)
+            }
+          }
+          // 普通结束或用户停止：按原状态收尾
+          if (reply.stopReason !== 'tool_use' || controller.signal.aborted) {
+            reply = settleReply(reply, controller.signal.aborted ? 'stopped' : 'done', Date.now())
+            break
+          }
+          const roundBlocks = reply.blocks.slice(roundStart)
+          const toolUses = getClientToolUses(roundBlocks)
+          if (toolUses.length === 0 || toolRound >= MAX_TOOL_ROUNDS - 1) {
+            reply = settleReply(reply, 'error', Date.now(), {
+              kind: 'protocol',
+              message: toolUses.length === 0 ? '工具调用缺少参数' : '工具调用次数过多',
+            })
+            break
+          }
+          const markTool = (id: string, status: 'done' | 'failed') => {
+            reply = {
+              ...reply,
+              blocks: reply.blocks.map((block) =>
+                block.type === 'tool_use' && block.id === id ? { ...block, status } : block
+              ),
+            }
+            updateReply(sessionId, reply)
+          }
+          const toolResults: ToolResultBlockParam[] = []
+          for (const use of toolUses) {
+            if (use.name !== OCR_TOOL.name) {
+              markTool(use.id, 'failed')
+              toolResults.push({
+                type: 'tool_result',
+                tool_use_id: use.id,
+                content: [{ type: 'text', text: `不支持的工具：${use.name}` }],
+                is_error: true,
+              })
+              continue
+            }
+            const output = await executeOcrTool(
+              apiKey,
+              prepared.question.files,
+              controller.signal,
+              toolCache
+            )
+            markTool(use.id, output.isError ? 'failed' : 'done')
+            toolResults.push({
+              type: 'tool_result',
+              tool_use_id: use.id,
+              content: [{ type: 'text', text: output.content }],
+              ...(output.isError ? { is_error: true } : {}),
+            })
+          }
+          if (controller.signal.aborted) {
+            reply = settleReply(reply, 'stopped', Date.now())
+            break
+          }
+          conversation = [
+            ...conversation,
+            toContinuationAssistant(roundBlocks, initial.thinking ?? false),
+            { role: 'user', content: toolResults },
+          ]
+          roundStart = reply.blocks.length
+        }
         break
       } catch (error) {
         if (controller.signal.aborted) {

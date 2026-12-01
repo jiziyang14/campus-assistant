@@ -23,6 +23,8 @@ type Settings = {
   autoBackup: boolean
   /** 无感合并：新设备空白时自动从 U 盘恢复并合并，默认开启 */
   autoBackupMerge: boolean
+  /** 允许模型在需要时调用图片文字识别，默认开启 */
+  ocr: boolean
 }
 
 const KEYS = {
@@ -37,6 +39,7 @@ const KEYS = {
   realtimeVoice: 'chat-demo:realtime-voice',
   autoBackup: 'chat-demo:auto-backup-enabled',
   autoBackupMerge: 'chat-demo:auto-backup-merge',
+  ocr: 'chat-demo:ocr',
 } as const
 
 const read = (key: string) => {
@@ -118,6 +121,8 @@ export const useSettings = create<Settings>(() => ({
   // 自动备份与无感合并都默认开启
   autoBackup: read(KEYS.autoBackup) !== 'false',
   autoBackupMerge: read(KEYS.autoBackupMerge) !== 'false',
+  // 默认允许模型按需识别图片文字
+  ocr: read(KEYS.ocr) !== 'false',
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -169,4 +174,9 @@ export const setAutoBackup = (autoBackup: boolean) => {
 export const setAutoBackupMerge = (autoBackupMerge: boolean) => {
   write(KEYS.autoBackupMerge, String(autoBackupMerge))
   useSettings.setState({ autoBackupMerge })
+}
+
+export const setOcr = (ocr: boolean) => {
+  write(KEYS.ocr, String(ocr))
+  useSettings.setState({ ocr })
 }

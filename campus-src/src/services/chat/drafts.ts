@@ -2,14 +2,10 @@ import { create } from 'zustand'
 import type { TranslationMessage } from '../../i18n/index.js'
 import { createId } from '../../utils/id.js'
 import {
-  cancelOcr,
   cancelUpload,
-  getOcrText,
   isImage,
   resolveMimeType,
-  startOcr,
   uploadAttachment,
-  useOcrTasks,
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
@@ -58,10 +54,6 @@ const upload = (attachment: DraftAttachment, apiKey: string) => {
     attachment.file.name,
     attachment.isImage
   ).catch(() => {})
-  // 图片额外并行做一次 OCR，结果只作为附加文字，不阻塞发送；已识别成功的不重复调用
-  if (attachment.isImage && useOcrTasks.getState().tasks[attachment.id]?.status !== 'done') {
-    startOcr(apiKey, attachment.id, attachment.file)
-  }
 }
 
 /** 整批校验通过后才加入草稿并开始上传。 */
@@ -108,14 +100,9 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
     return null
   }
   const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
-  const ocrTasks = useOcrTasks.getState().tasks
   for (const attachment of draft.attachments) {
     const task = tasks[attachment.id]
     if (task?.status !== 'done' || !task.serverId) {
-      return null
-    }
-    // 图片的 OCR 还在进行时先等结果，失败或超时则直接按图片发送
-    if (attachment.isImage && ocrTasks[attachment.id]?.status === 'ocr') {
       return null
     }
     files.push({
@@ -125,7 +112,6 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
       size: attachment.file.size,
       isImage: attachment.isImage,
       mimeType: resolveMimeType(attachment.file),
-      ocrText: getOcrText(attachment.id),
       blob: attachment.file,
     })
   }
@@ -138,7 +124,6 @@ export const removeDraftAttachment = (sessionId: string | null, attachmentId: st
     return
   }
   cancelUpload(attachment.id)
-  cancelOcr(attachment.id)
   updateDraft(sessionId, (draft) => ({
     ...draft,
     attachments: draft.attachments.filter((item) => item.id !== attachmentId),
@@ -147,7 +132,6 @@ export const removeDraftAttachment = (sessionId: string | null, attachmentId: st
 
 /** 发送成功后原件与 serverId 已交给会话，保留上传完成态。 */
 export const clearSentDraft = (sessionId: string | null) => {
-  getDraft(sessionId).attachments.forEach((attachment) => cancelOcr(attachment.id))
   updateDraft(sessionId, () => EMPTY_DRAFT)
 }
 
@@ -155,7 +139,6 @@ export const clearSentDraft = (sessionId: string | null) => {
 export const clearDraft = (sessionId: string | null) => {
   getDraft(sessionId).attachments.forEach((attachment) => {
     cancelUpload(attachment.id)
-    cancelOcr(attachment.id)
   })
   updateDraft(sessionId, () => EMPTY_DRAFT)
 }
@@ -164,7 +147,6 @@ export const clearAllDrafts = () => {
   for (const draft of useDrafts.getState().drafts.values()) {
     draft.attachments.forEach((attachment) => {
       cancelUpload(attachment.id)
-      cancelOcr(attachment.id)
     })
   }
   useDrafts.setState({ drafts: new Map() })

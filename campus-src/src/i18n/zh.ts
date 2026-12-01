@@ -304,7 +304,12 @@ export const zh = {
   thinkingSwitch: '深度思考',
   deactivatedSearchTooltip: '按需搜索网页',
   search: '智能搜索',
-  imageOcrFailedHint: '图片文字未识别，将按图片内容理解',
+  settingsOcr: '图片文字识别',
+  settingsOcrOn: '开启（模型按需识别）',
+  settingsOcrOff: '关闭（只按图片理解）',
+  settingsOcrDescription:
+    '图片含密集文字或表格时，模型可主动识别本地原图文字；发送前不再强制识别，不会拖慢发送。',
+  ocrRecognizing: '正在识别图片文字…',
   camera: '拍照',
   cameraTitle: '相机',
   cameraStarting: '正在启动相机…',

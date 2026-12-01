@@ -9,12 +9,16 @@ import type {
 } from '../api/types.js'
 import type {
   AssistantMessage,
+  ClientToolUsePart,
   FileAttachment,
   Message,
   ReplyBlock,
   ReplyStatus,
   UserMessage,
 } from './types.js'
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /**
  * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
@@ -24,22 +28,13 @@ import type {
 const toFileBlocks = (
   files: FileAttachment[]
 ): (FileBlockParam | DocumentTextBlockParam)[] =>
-  files.flatMap(({ serverId, isImage, ocrText }) => {
+  files.flatMap(({ serverId, isImage }) => {
     if (!serverId) {
       return []
     }
     const block: FileBlockParam = {
       type: isImage ? 'image' : 'document',
       source: { type: 'file', file_id: serverId },
-    }
-    if (isImage && ocrText) {
-      return [
-        block,
-        {
-          type: 'document',
-          source: { type: 'text', media_type: 'text/plain', data: `【图片文字识别】\n${ocrText}` },
-        },
-      ]
     }
     return [block]
   })
@@ -59,6 +54,14 @@ const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null =
     case 'web_search_tool_result':
     case 'web_fetch_tool_result':
       return block
+    case 'tool_use':
+      return {
+        type: 'tool_use',
+        id: block.id,
+        name: block.name,
+        input: isRecord(block.input) ? block.input : {},
+        status: 'wip',
+      }
     default:
       return null
   }
@@ -97,11 +100,13 @@ export const applyEvent = (
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
       if (!block) {
-        // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
-        return event.content_block.type === 'tool_use' ? { ...next, prefix: false } : next
+        return next
       }
       blockIndexes.set(event.index, next.blocks.length)
-      return { ...next, blocks: [...next.blocks, block] }
+      // 客户端工具调用不进入正文，也不能作为续写前缀。
+      return block.type === 'tool_use'
+        ? { ...next, prefix: false, blocks: [...next.blocks, block] }
+        : { ...next, blocks: [...next.blocks, block] }
     }
     case 'content_block_delta': {
       const index = blockIndexes.get(event.index)
@@ -122,6 +127,9 @@ export const applyEvent = (
         if (block.type === 'text' && delta.type === 'citations_delta') {
           return { ...block, citations: [...(block.citations ?? []), delta.citation] }
         }
+        if (block.type === 'tool_use' && delta.type === 'input_json_delta') {
+          return { ...block, partialInput: (block.partialInput ?? '') + delta.partial_json }
+        }
         return block
       })
     }
@@ -131,11 +139,25 @@ export const applyEvent = (
         return next
       }
       blockIndexes.delete(event.index)
-      return updateBlock(next, index, (block) =>
-        block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
-          ? { ...block, endedAt: now }
-          : block
-      )
+      return updateBlock(next, index, (block) => {
+        if (block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined) {
+          return { ...block, endedAt: now }
+        }
+        if (block.type === 'tool_use') {
+          return {
+            type: 'tool_use',
+            id: block.id,
+            name: block.name,
+            // 参数可能完整下发在起始块，也可能由 input_json_delta 拼接。
+            input:
+              block.partialInput !== undefined
+                ? parseToolInput(block.partialInput)
+                : block.input,
+            status: 'wip',
+          }
+        }
+        return block
+      })
     }
     case 'message_delta':
       return {
@@ -146,6 +168,18 @@ export const applyEvent = (
       }
     default:
       return next
+  }
+}
+
+const parseToolInput = (partial: string | undefined): Record<string, unknown> => {
+  if (!partial) {
+    return {}
+  }
+  try {
+    const parsed: unknown = JSON.parse(partial)
+    return isRecord(parsed) ? parsed : {}
+  } catch {
+    return {}
   }
 }
 
@@ -166,15 +200,58 @@ export const settleReply = (
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []
     }
-    return block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
-      ? [{ ...block, endedAt: now }]
-      : [block]
+    if (block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined) {
+      return [{ ...block, endedAt: now }]
+    }
+    if (block.type === 'tool_use' && block.status === 'wip') {
+      return [
+        {
+          ...block,
+          input:
+            block.partialInput !== undefined ? parseToolInput(block.partialInput) : block.input,
+          status: 'failed',
+        },
+      ]
+    }
+    return [block]
   }),
 })
 
 /** 回复里所有文本块拼起来，用于复制与判断是否有回答 */
 export const getReplyText = (reply: AssistantMessage) =>
   reply.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+
+/**
+ * 工具续写请求里的 assistant 内容：按原顺序回传思考（含签名）、正文、服务端工具块与客户端工具调用。
+ * 只用于本次请求的工具往返，不进入会话历史。
+ */
+export const toContinuationAssistant = (
+  blocks: ReplyBlock[],
+  thinking: boolean
+): Extract<MessageParam, { role: 'assistant' }> => {
+  const content: AssistantBlockParam[] = []
+  for (const block of blocks) {
+    if (block.type === 'thinking') {
+      if (!thinking || !block.thinking.trim()) {
+        continue
+      }
+      content.push({ type: 'thinking', thinking: block.thinking, signature: block.signature ?? '' })
+    } else if (block.type === 'text') {
+      if (block.text) {
+        content.push({ type: 'text', text: block.text })
+      }
+    } else if (block.type === 'tool_use') {
+      content.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input })
+    } else {
+      content.push(block)
+    }
+  }
+  return { role: 'assistant', content }
+}
+
+/** 本轮已完成参数解析的客户端工具调用 */
+export const getClientToolUses = (blocks: ReplyBlock[]): ClientToolUsePart[] =>
+  blocks.filter((block): block is ClientToolUsePart => block.type === 'tool_use')
 
 /**
  * 只有正常达到输出上限或被停止的回复可续写，报错回复不能续写。
@@ -192,6 +269,7 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
         block.type === 'server_tool_use' ||
         block.type === 'web_search_tool_result' ||
         block.type === 'web_fetch_tool_result' ||
+        block.type === 'tool_use' ||
         (block.type === 'text' && block.isTemplate)
     )
   ) {

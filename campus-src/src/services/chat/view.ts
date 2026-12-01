@@ -62,12 +62,22 @@ export type FindStep = {
 
 export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
 
+/** 客户端工具（图片文字识别）进行中的轻量状态 */
+export type OcrStep = { type: 'ocr'; key: string; status: ToolStatus }
+
 export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
 
 /** 工具调用前输出的说明文字 */
 export type PreambleStep = { type: 'text'; key: string; markdown: string }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step =
+  | SearchStep
+  | OpenStep
+  | FindStep
+  | ReadLinkStep
+  | ThinkingStep
+  | PreambleStep
+  | OcrStep
 
 export type ReplyView = {
   steps: Step[]
@@ -250,6 +260,14 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         flushPreamble()
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
+      }
+      return
+    }
+    if (block.type === 'tool_use') {
+      // 只在识别进行中显示一行状态，完成或失败后不留在回答里。
+      if (block.name === 'ocr_image' && block.status === 'wip') {
+        flushPreamble()
+        steps.push({ type: 'ocr', key: `ocr-${index}`, status: block.status })
       }
       return
     }

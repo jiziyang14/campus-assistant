@@ -25,8 +25,6 @@ export type FileAttachment = {
   isImage: boolean
   /** 具体 MIME；导入时没有原件或无法识别的为空字符串，不影响图片身份。 */
   mimeType: string
-  /** 图片自动 OCR 得到的文字，发送时作为附加的文本 document 块，不显示在对话里。 */
-  ocrText?: string
 }
 
 /** 本地消息的分支关系；字段缺省时按线性消息列表处理。 */
@@ -66,8 +64,19 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
+/** 客户端工具调用：参数随 input_json_delta 累积，结束后解析成对象 */
+export type ClientToolUsePart = {
+  type: 'tool_use'
+  id: string
+  name: string
+  input: Record<string, unknown>
+  status: 'wip' | 'done' | 'failed'
+  /** 接收中的参数片段，静止状态不保留 */
+  partialInput?: string
+}
+
 /** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | ClientToolUsePart
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；

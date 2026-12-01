@@ -34,7 +34,7 @@ import {
 import { TableExtractDialog } from '../campus/TableExtractDialog.js'
 import { TABLE_VISION_PROMPT } from '../campus/tablePrompt.js'
 import { showToast } from '../base/toastState.js'
-import { ACCEPT, useOcrTasks, useUploads } from '../../services/attachments.js'
+import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
@@ -54,13 +54,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const { text, attachments } = draft
   const setText = (value: string) => setDraftText(sessionId, value)
   const uploadTasks = useUploads((state) => state.tasks)
-  const ocrTasks = useOcrTasks((state) => state.tasks)
-  // 上传与 OCR 都会改变可发送状态，所以两个 store 都要订阅
+  // 只等上传完成；图片文字识别由模型按需触发，不再阻塞发送
   const draftReady = prepareDraftMessage(draft, uploadTasks) !== null
-  // 图片 OCR 与上传并行：识别中不阻塞其他操作，但发送会等它出结果或超时
-  const ocrPending = attachments.some(
-    (attachment) => attachment.isImage && ocrTasks[attachment.id]?.status === 'ocr'
-  )
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
@@ -160,8 +155,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   // 移动端录音时用频谱替代输入框内容
   const recording = voice.status === 'recording'
 
-  // 排队、上传中或上传失败的附件都留在输入框，全部上传成功且图片 OCR 有结果后才能发送
-  const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady && !ocrPending
+  // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
+  const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
   const send = () => {
     if (

@@ -158,12 +158,21 @@ export type WebSearchToolResultBlockParam = WebSearchToolResultBlock
 /** 只回传 read_link 结果；成功时原样保留 signature，供服务端解密恢复网页上下文 */
 export type WebFetchToolResultBlockParam = WebFetchToolResultBlock
 
+/** 客户端工具结果：按协议放在该条 user 消息的最前面 */
+export type ToolResultBlockParam = {
+  type: 'tool_result'
+  tool_use_id: string
+  content: TextBlockParam[]
+  is_error?: boolean
+}
+
 export type AssistantBlockParam =
   | TextBlockParam
   | ThinkingBlock
   | ServerToolUseBlockParam
   | WebSearchToolResultBlockParam
   | WebFetchToolResultBlockParam
+  | ToolUseBlock
 
 /** 末尾 assistant 自动触发继续生成，无需 prefix 字段 */
 export type MessageParam =
@@ -173,7 +182,13 @@ export type MessageParam =
       role: 'user'
       content:
         | string
-        | (FileBlockParam | DocumentTextBlockParam | ImageBase64BlockParam | TextBlockParam)[]
+        | (
+            | FileBlockParam
+            | DocumentTextBlockParam
+            | ImageBase64BlockParam
+            | TextBlockParam
+            | ToolResultBlockParam
+          )[]
     }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
@@ -189,12 +204,23 @@ export type DeepseekReadUrlTool = {
   name: 'deepseek_read_url'
 }
 
+/** 客户端自定义工具：不传 type，由客户端执行并把结果回传 */
+export type ClientTool = {
+  name: string
+  description: string
+  input_schema: {
+    type: 'object'
+    properties: Record<string, unknown>
+    required?: string[]
+  }
+}
+
 export type CreateMessageRequest = {
   model: ChatModel
   system: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }
-  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
+  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool | ClientTool)[]
   safety_check: { level: 'high' }
   title?: { enabled: boolean }
 }

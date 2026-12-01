@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { memo } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { useOcrTasks, useUploads, type UploadTask } from '../../services/attachments.js'
+import { useUploads, type UploadTask } from '../../services/attachments.js'
 import type { DraftAttachment } from '../../services/chat/drafts.js'
 import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -51,7 +51,6 @@ const AttachmentItem = ({
   const t = useTranslate()
   const { image, url, link } = useFileView(item.file, item.file.name)
   const task = useUploads((state) => state.tasks[item.id] ?? UPLOADING)
-  const ocr = useOcrTasks((state) => state.tasks[item.id])
   const status = task.status
   const error = task.status === 'error' ? t(task.error.key, task.error.params) : undefined
   // 过大、格式不支持等重试无效的失败只提示原因，需删除后再发送
@@ -67,7 +66,6 @@ const AttachmentItem = ({
       title={error ?? item.file.name}
     >
       {link && status === 'done' ? <a {...link}>{preview}</a> : preview}
-      {ocr ? <span className={styles.ocrBadge}>{ocr.status === 'ocr' ? 'OCR…' : 'OCR'}</span> : null}
       {status === 'uploading' ? <div className={styles.uploading} /> : null}
       {failed && retry ? (
         <Tooltip content={retryLabel}>

@@ -314,7 +314,12 @@ export const en = {
   thinkingSwitch: 'DeepThink',
   deactivatedSearchTooltip: 'Search the web when necessary',
   search: 'Search',
-  imageOcrFailedHint: 'Image text was not recognized; the picture will be used as-is',
+  settingsOcr: 'Image text recognition',
+  settingsOcrOn: 'On (model decides)',
+  settingsOcrOff: 'Off (use the image as-is)',
+  settingsOcrDescription:
+    'When an image contains dense text or tables, the model can recognize the original local image on demand. Nothing runs before sending, so sending is never delayed.',
+  ocrRecognizing: 'Recognizing image text…',
   camera: 'Camera',
   cameraTitle: 'Camera',
   cameraStarting: 'Starting camera…',

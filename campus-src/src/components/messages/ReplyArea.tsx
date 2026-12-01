@@ -158,9 +158,23 @@ const StepItem = ({
       return <FindRow step={step} isLast={isLast} />
     case 'read_link':
       return <ReadLinkRow step={step} isLast={isLast} />
+    case 'ocr':
+      return <OcrRow isLast={isLast} />
     default:
       return null
   }
+}
+
+/** 客户端 OCR 工具进行中的一行状态 */
+const OcrRow = ({ isLast }: { isLast: boolean }) => {
+  const t = useTranslate()
+  return (
+    <ContentItem isLast={isLast} active>
+      <div className={styles.tool}>
+        <span className={styles.intro}>{t('ocrRecognizing')}</span>
+      </div>
+    </ContentItem>
+  )
 }
 
 /** 思考或过程性文字：左侧圆点 + 竖线，小号 markdown */
